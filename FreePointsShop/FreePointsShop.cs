@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -12,6 +13,8 @@ using ArchiSteamFarm.Helpers.Json;
 using ArchiSteamFarm.Localization;
 using ArchiSteamFarm.Plugins.Interfaces;
 using ArchiSteamFarm.Steam;
+using ArchiSteamFarm.Steam.Integration;
+using ArchiSteamFarm.Storage;
 using ArchiSteamFarm.Web.GitHub;
 using ArchiSteamFarm.Web.GitHub.Data;
 using ArchiSteamFarm.Web.Responses;
@@ -36,11 +39,11 @@ internal sealed partial class FreePointsShop : IASF, IGitHubPluginUpdates, IDisp
 	private static partial Regex ASFMinimumVersionRegex();
 	[GeneratedRegex(@"\[ASFMaximumVersion\]:(\d+\.\d+\.\d+\.\d+)")]
 	private static partial Regex ASFMaximumVersionRegex();
-	public Task OnLoaded() {
+	public Task OnLoaded(CancellationToken cancellationToken = default) {
 		AutoRunTimer = new(OnAutoRunTimer);
 		return Task.CompletedTask;
 	}
-	public Task OnASFInit(IReadOnlyDictionary<string, JsonElement>? additionalConfigProperties = null) {
+	public Task OnASFInit(IReadOnlyDictionary<string, JsonElement>? additionalConfigProperties = null, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(AutoRunTimer);
 		if (additionalConfigProperties != null) {
 			foreach ((string configProperty, JsonElement configValue) in additionalConfigProperties) {
@@ -141,7 +144,7 @@ internal sealed partial class FreePointsShop : IASF, IGitHubPluginUpdates, IDisp
 			{ "defid", $"{defid}" },
 			{ "expected_points_cost",  $"{expectedCost}"}
 		};
-		return await bot.ArchiWebHandler.UrlPostWithSession(uri, data: data, referer: RefererURL, session: ESession.None).ConfigureAwait(false);
+		return await bot.ArchiWebHandler.UrlPostWithSession(uri, data: data, referer: RefererURL, session: EWebSessionFormat.None).ConfigureAwait(false);
 	}
 	private static async Task<List<RewardItem>> QueryBundleItems(List<RewardItem> bundleItems, List<RewardItem>? rewardItems = null) {
 		List<RewardItem> items = [];
@@ -324,19 +327,22 @@ internal sealed partial class FreePointsShop : IASF, IGitHubPluginUpdates, IDisp
 			AutoRunSemaphore.Release();
 		}
 	}
-	public async Task<Uri?> GetTargetReleaseURL(Version asfVersion, string asfVariant, bool asfUpdate, bool stable, bool forced) {
+	public async Task<Uri?> GetTargetReleaseURL(Version asfVersion, string asfVariant, bool asfUpdate, EUpdateChannel updateChannel, bool forced, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(asfVersion);
 		ArgumentException.ThrowIfNullOrEmpty(asfVariant);
+		if (!Enum.IsDefined(updateChannel)) {
+			throw new InvalidEnumArgumentException(nameof(updateChannel), (int) updateChannel, typeof(EUpdateChannel));
+		}
 		if (string.IsNullOrEmpty(RepositoryName)) {
 			ASF.ArchiLogger.LogGenericError(string.Format(CultureInfo.CurrentCulture, Strings.WarningFailedWithError, nameof(RepositoryName)));
 			return null;
 		}
-		ImmutableList<ReleaseResponse>? releases = await GitHubService.GetReleases(RepositoryName, 100).ConfigureAwait(false);
+		ImmutableList<ReleaseResponse>? releases = await GitHubService.GetReleases(RepositoryName, 100, cancellationToken).ConfigureAwait(false);
 		if (releases == null) {
 			return null;
 		}
 		foreach (ReleaseResponse release in releases) {
-			if (!stable || !release.IsPreRelease) {
+			if (updateChannel != EUpdateChannel.Stable || !release.IsPreRelease) {
 				Version newVersion = new(release.Tag);
 				if (!forced) {
 					if (Version >= newVersion) {
@@ -361,7 +367,7 @@ internal sealed partial class FreePointsShop : IASF, IGitHubPluginUpdates, IDisp
 				if (release.Assets.Count == 0) {
 					continue;
 				}
-				ReleaseAsset? asset = await ((IGitHubPluginUpdates) this).GetTargetReleaseAsset(asfVersion, asfVariant, newVersion, release.Assets).ConfigureAwait(false);
+				ReleaseAsset? asset = await ((IGitHubPluginUpdates) this).GetTargetReleaseAsset(asfVersion, asfVariant, newVersion, release.Assets, cancellationToken).ConfigureAwait(false);
 				if ((asset == null) || !release.Assets.Contains(asset)) {
 					continue;
 				}
